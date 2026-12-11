@@ -235,10 +235,11 @@ class CommentCommands:
                     command["repository"], command["repository_id"], command["installation_id"]
                 )
             ) as github:
-                self.check(command, github)
+                record = self.check(command, github)
                 pr = github.pull(command["pr"])
-                if pr["user"]["id"] != command["actor"]:
-                    raise ServiceError(403, "Only the PR author may request a rerun.")
+                self.registry.policies.authorize_comment_pr(
+                    record, Principal(command["actor"], command["login"], ""), pr["user"]["id"]
+                )
                 head = pr["head"]["sha"]
             provisional = Principal(command["actor"], command["login"], "")
             self.registry.policies.authorize(
@@ -254,15 +255,19 @@ class CommentCommands:
                     (self.store.clock() + MAX_AGE, token_hash),
                 )
             actor = self.store.authenticate_hash(token_hash)
-            with self.registry.service(command["repository"], actor) as service:
+            with self.registry.service(
+                command["repository"], actor, comment_command=True
+            ) as service:
                 before_write = service.planner.github.before_write
 
                 def guard():
                     if before_write:
                         before_write()
                     self.check(command, service.planner.github)
-                    if service.planner.github.pull(command["pr"])["head"]["sha"] != head:
+                    if service.planner.pull(actor, command["pr"]).head_sha != head:
                         raise ServiceError(409, "PR head changed while processing the command.")
+                    if before_write:
+                        before_write()
 
                 service.planner.github.before_write = guard
                 plan = service.preview(actor, command["pr"])

@@ -191,7 +191,7 @@ def main() -> None:
             assert settings.app_id is not None and settings.app_key_file is not None
             policy = RepositoryPolicy.model_validate_json(args.policy_file.read_text())
             enrolled = {user["github_id"] for user in store.users() if user["enabled"]}
-            if not set(policy.users + policy.maintainers) <= enrolled:
+            if not set(policy.users + policy.maintainers + policy.comment_rerun_admins) <= enrolled:
                 raise ValueError("Issue service identities for every policy user first")
             auth = AppAuth(settings.app_id, settings.app_key_file)
             try:

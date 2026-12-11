@@ -474,3 +474,6 @@ pr-rerun alias list --official
 ## PR 评论命令（服务端 0.9.0）
 
 `comment_reruns_enabled` 默认 `false`。升级所有读取仓库规则的进程、配置签名 Webhook 后，再设为 `true`。PR 作者新发布且未编辑的 `/ci rerun` 评论可用于验证身份；仓库访问、workflow、分支和使用限制仍然有效。参见[部署和审计指南](comment-commands.zh-CN.md)。
+
+服务端 0.11.0 增加 `comment_rerun_admins`（默认 `[]`）：显式列出的有效仓库管理员或服务
+管理员可通过评论代其他作者重跑。客户端仍限本人 PR。参见[授权与升级要求](comment-commands.zh-CN.md#管理员代重跑服务端-0110)。

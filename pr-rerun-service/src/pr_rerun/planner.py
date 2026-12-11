@@ -36,8 +36,10 @@ class Planner:
         github: GitHub,
         settings: Settings,
         authorize: Callable[[Principal], None] | None = None,
+        authorize_pr: Callable[[Principal, int], None] | None = None,
     ) -> None:
         self.authorize = authorize
+        self.authorize_pr = authorize_pr
         self.github = github
         self.settings = settings
         self.rules = {rule.path: rule for rule in settings.workflows}
@@ -49,7 +51,10 @@ class Planner:
         if self.authorize is not None:
             self.authorize(principal)
         pr = self.github.pull(number)
-        if positive_id(pr["user"]["id"]) != principal.github_id:
+        author_id = positive_id(pr["user"]["id"])
+        if self.authorize_pr is not None:
+            self.authorize_pr(principal, author_id)
+        elif author_id != principal.github_id:
             raise ServiceError(403, "You may rerun only PRs that you authored.")
         if (
             pr["number"] != number
@@ -96,7 +101,7 @@ class Planner:
             number=number,
             node_id=pr["node_id"],
             title=pr["title"],
-            author_id=principal.github_id,
+            author_id=author_id,
             author=pr["user"]["login"],
             head_sha=pr["head"]["sha"],
             head_repository_id=positive_id(pr["head"]["repo"]["id"]),

@@ -6,7 +6,7 @@ An administrator runs one server; users log in through GitHub once, then use
 
 English | [中文](README.zh-CN.md)
 
-Current version: **0.10.0**. Use GitHub App mode for per-repository authorization
+Current version: **0.11.0**. Use GitHub App mode for per-repository authorization
 and policies without manually distributing tokens. Legacy single-repository
 `gh`/token deployments remain supported.
 
@@ -17,6 +17,10 @@ and policies without manually distributing tokens. Legacy single-repository
 | Register an App, enroll repositories and manage policies | [App and repository policies](docs/multi-repository.md) |
 | Upgrade the server, check status and troubleshoot | [Operations](docs/operations.md) |
 | Legacy deployment, attribution and request-result semantics | [Legacy mode and protocol guide](docs/README.md) |
+
+Server 0.11.0 adds per-repository, explicit administrator delegation for
+[comment reruns](docs/comment-commands.md#administrator-delegation-server-0110).
+CLI reruns remain author-only. Upgrade all server processes before setting the new policy field.
 
 Server 0.10.0 supports native `ci-full-pr.yml` Full CI and Neon Review.
 See [current PyPTO rules](docs/multi-repository.md#native-pypto-full-ci-and-neon-review-server-0100);

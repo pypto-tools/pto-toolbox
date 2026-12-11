@@ -28,6 +28,7 @@ class RepositoryPolicy(StrictModel):
     access: Literal["explicit_users", "authenticated_users"] = "explicit_users"
     aliases: list[AliasName] = Field(default_factory=list, max_length=20)
     comment_reruns_enabled: bool = False
+    comment_rerun_admins: list[UserID] = Field(default_factory=list, max_length=100)
     analytics_enabled: bool = False
     analytics_access: Literal["maintainers", "repository_users"] = "maintainers"
     error_logs_enabled: bool = False
@@ -52,6 +53,8 @@ class RepositoryPolicy(StrictModel):
     def unique_rules(self):
         if len(set(self.aliases)) != len(self.aliases):
             raise ValueError("Repository aliases must be unique")
+        if len(set(self.comment_rerun_admins)) != len(self.comment_rerun_admins):
+            raise ValueError("Comment rerun administrators must be unique")
         if len({rule.path for rule in self.workflows}) != len(self.workflows):
             raise ValueError("Workflow paths must be unique")
         if len(set(self.maintainers)) != len(self.maintainers) or len(set(self.users)) != len(
@@ -182,6 +185,22 @@ class PolicyStore:
             raise ServiceError(403, "You are not authorized for this repository.")
         if not manage and not policy.enabled:
             raise ServiceError(403, "Repository reruns are disabled.")
+
+    def authorize_comment_pr(self, record: dict, principal: Principal, author_id: int) -> None:
+        self.authorize(record, principal)
+        policy = record["policy"]
+        if not policy.comment_reruns_enabled:
+            raise ServiceError(403, "Comment commands are disabled.")
+        if principal.github_id == author_id:
+            return
+        if principal.github_id in policy.comment_rerun_admins and (
+            principal.github_id in policy.maintainers
+            or self.store.is_service_admin(principal.github_id)
+        ):
+            return
+        raise ServiceError(
+            403, "Only the PR author or an authorized comment administrator may rerun."
+        )
 
     def authorize_analytics(self, record: dict, principal: Principal) -> None:
         policy = record["policy"]

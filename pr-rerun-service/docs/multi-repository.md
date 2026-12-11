@@ -568,3 +568,7 @@ or the matching database backup; do not simply switch code back to 0.4.1.
 ## PR comment commands (server 0.9.0)
 
 `comment_reruns_enabled` defaults to `false`. Set it to `true` only after upgrading all policy-reading processes and configuring signed Webhook delivery. A new, unedited `/ci rerun` comment authenticates the PR author; existing repository access, workflow, branch and usage rules still apply. See the [deployment and audit guide](comment-commands.md).
+
+Server 0.11.0 adds `comment_rerun_admins` (default `[]`): explicitly listed, active
+repository or service administrators may rerun other authors' PRs through comments.
+CLI access remains author-only. See [delegation and upgrade requirements](comment-commands.md#administrator-delegation-server-0110).

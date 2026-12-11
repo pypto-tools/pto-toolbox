@@ -5,7 +5,7 @@
 
 [English](README.md) | 中文
 
-当前版本 **0.10.0**。推荐 GitHub App 模式：每仓库单独授权、独立规则，
+当前版本 **0.11.0**。推荐 GitHub App 模式：每仓库单独授权、独立规则，
 无需人工分发令牌。旧的 `gh`/Token 单仓库模式继续兼容。
 
 | 需要做什么 | 文档 |
@@ -15,6 +15,9 @@
 | 注册 App、接入仓库、管理规则 | [多仓库与 App 指南](docs/multi-repository.zh-CN.md) |
 | 升级服务、检查状态、排查故障 | [运维与排障](docs/operations.zh-CN.md) |
 | 旧单仓库部署、归属校验和请求结果语义 | [旧模式及协议说明](docs/README.zh-CN.md) |
+
+服务端 0.11.0 支持按仓库显式授权管理员[通过评论代重跑](docs/comment-commands.zh-CN.md#管理员代重跑服务端-0110)。
+客户端命令仍限本人 PR；设置新规则字段前先升级所有服务端进程。
 
 服务端 0.10.0 支持原生 `ci-full-pr.yml` Full CI 和 Neon Review。
 参见[当前 PyPTO 规则](docs/multi-repository.zh-CN.md#原生-pypto-full-ci-与-neon-review服务端-0100)，

@@ -9,8 +9,9 @@ Server 0.9.0 supports a new PR conversation comment containing exactly:
 ```
 
 Surrounding whitespace is allowed. Edits, review comments, issue comments outside
-PRs, bots and extra arguments do not trigger commands. Only the PR author may use
-it, including when the commenter is a repository maintainer or service admin.
+PRs, bots and extra arguments do not trigger commands. By default only the PR
+author may use it. Server 0.11.0 supports explicitly delegated administrators
+as described below; an administrator role alone does not grant this exception.
 The comment is the user's confirmation for that PR. The service binds the current
 head, checks it again before submission and applies the normal repository rules.
 
@@ -21,10 +22,38 @@ immutable GitHub identity; disabled identities remain blocked. With
 Existing device sessions remain valid and are not replaced.
 
 Ordinary CI reruns failed jobs, including eligible cancelled jobs. Trusted Codex
-Review uses rerun all. PyPTO Full CI requires the existing `pypto_ci` policy. This
+and Neon Review use rerun all. PyPTO Full CI requires the existing `pypto_ci` policy. This
 command does not create first runs, invoke `/ci full`, approve pending workflows,
-rerun other people's PRs, or write bot replies. Check the PR's Actions page for the
+bypass repository policy, or write bot replies. Check the PR's Actions page for the
 new attempt; no attempt can mean no eligible failures or a rejected command.
+
+## Administrator delegation (server 0.11.0)
+
+Upgrade the API, administrator tools and both collectors before adding
+`comment_rerun_admins` to repository policies. The default is an empty list.
+For a selected repository, use the normal revision-checked policy update to add
+verified numeric GitHub user IDs, for example:
+
+```json
+"comment_rerun_admins": [123456]
+```
+
+Replace the example with the intended administrator's real ID. Each listed user
+must have an active service identity and currently be a repository maintainer or
+service administrator. Repository access rules still apply. Listing an ordinary
+user does not grant delegation, and administrator status alone is insufficient.
+The policy is independent for each repository; installing the App does not grant it.
+
+A delegated administrator posts a new `/ci rerun` comment on the target open PR.
+Only the comment worker may use this exception; CLI/HTTP previews remain author-only.
+The service preserves the real PR author in the plan and records the actual
+commenter as the request actor. Workflow identity, current head, branches, drafts,
+usage limits and duplicate prevention still apply. Access, policy revision and
+administrator role are rechecked before each write. Remove the ID or administrator
+role to revoke delegation, including queued commands. No bot replies are sent.
+
+Clients need no update. Before rollback to 0.10.0, remove the new field from stored
+policies; that version's strict validator cannot read it.
 
 ## Deployment
 

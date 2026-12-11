@@ -373,3 +373,106 @@ def test_recovery_keeps_unprocessed_commands(hook):
     hook[1].recover()
     assert hook[1].process_next()
     assert rows(hook)[0]["state"] == "accepted"
+
+
+def delegate(hook, *, listed=True, role="service_admin"):
+    registry = hook[5]
+    token = registry.store.issue_token(9, "delegate")
+    if role == "service_admin":
+        registry.store.set_service_admin(9, enabled=True)
+    with registry.store.connection() as db:
+        if listed:
+            db.execute(
+                "UPDATE repositories SET "
+                "policy=json_set(policy,'$.comment_rerun_admins',json('[9]'))"
+            )
+        if role == "maintainer":
+            db.execute(
+                "UPDATE repositories SET policy=json_set(policy,'$.maintainers',json('[8,9]'))"
+            )
+    hook[4]["user"] = {"id": 9, "login": "delegate", "type": "User"}
+    hook[3]["sender"] = hook[4]["user"].copy()
+    return token
+
+
+@pytest.mark.parametrize("role", ["service_admin", "maintainer"])
+def test_explicit_comment_administrator_can_rerun_with_real_author_and_actor_audit(hook, role):
+    token = delegate(hook, role=role)
+    post(hook)
+    hook[1].process_next()
+    command = rows(hook)[0]
+    assert command["state"] == "accepted"
+    assert command["actor"] == 9
+    with hook[5].store.connection() as db:
+        request = db.execute(
+            "SELECT actor,plan FROM requests WHERE id=?", (command["request_id"],)
+        ).fetchone()
+        assert request["actor"] == 9
+        assert json.loads(request["plan"])["pr"]["author_id"] == 7
+        assert json.loads(request["plan"])["pr"]["author"] == "alice"
+    assert len(hook[2].writes) == 2
+    assert hook[5].store.authenticate("Bearer " + token).github_id == 9
+
+
+@pytest.mark.parametrize(
+    "listed,role", [(False, "service_admin"), (False, "maintainer"), (True, "user")]
+)
+def test_comment_delegation_requires_both_explicit_list_and_current_admin_role(hook, listed, role):
+    delegate(hook, listed=listed, role=role)
+    post(hook)
+    hook[1].process_next()
+    assert rows(hook)[0]["state"] == "rejected"
+    assert not hook[2].writes
+
+
+def test_comment_delegation_does_not_grant_cli_access_to_other_authors(hook):
+    token = delegate(hook)
+    response = hook[0].post(
+        "/api/reruns/preview",
+        json={"repository": REPO, "pr": 123},
+        headers={"Authorization": "Bearer " + token},
+    )
+    assert response.status_code == 403
+    assert not hook[2].writes
+
+
+def test_delegation_in_another_repository_does_not_grant_access_here(hook):
+    delegate(hook, listed=False)
+    policy = hook[5].policies.get(REPO)["policy"].model_copy(update={"comment_rerun_admins": [9]})
+    hook[5].policies.enroll("other/repo", 66, 77, policy)
+    post(hook)
+    hook[1].process_next()
+    assert rows(hook)[0]["state"] == "rejected"
+    assert not hook[2].writes
+
+
+@pytest.mark.parametrize("change", ["role", "list", "disabled", "comment", "head"])
+def test_comment_admin_revocation_or_pr_changes_at_final_write_block_submission(hook, change):
+    delegate(hook)
+    post(hook)
+    reads = 0
+
+    def revoke(request):
+        nonlocal reads
+        if request.url.path.endswith("/issues/comments/400"):
+            reads += 1
+            if reads == 2:
+                if change == "role":
+                    hook[5].store.set_service_admin(9, enabled=False)
+                elif change == "disabled":
+                    hook[5].store.revoke(9)
+                elif change == "list":
+                    with hook[5].store.connection() as db:
+                        db.execute(
+                            "UPDATE repositories SET revision=revision+1, "
+                            "policy=json_set(policy,'$.comment_rerun_admins',json('[]'))"
+                        )
+                elif change == "comment":
+                    hook[4]["body"] = "/ci full"
+                else:
+                    hook[2].pr["head"]["sha"] = "b" * 40
+
+    hook[2].on_call = revoke
+    hook[1].process_next()
+    assert rows(hook)[0]["state"] == "rejected"
+    assert not hook[2].writes

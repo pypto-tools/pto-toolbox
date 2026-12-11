@@ -19,7 +19,7 @@ class Registry:
         self.auth.close()
 
     @contextmanager
-    def service(self, name: str, principal: Principal):
+    def service(self, name: str, principal: Principal, *, comment_command: bool = False):
         record = self.policies.get(name)
         self.policies.authorize(record, principal)
         policy = record["policy"]
@@ -51,9 +51,17 @@ class Registry:
             self.store.authenticate_hash(principal.token_hash)
             authorize(principal)
 
+        def authorize_pr(actor, author_id):
+            authorize(actor)
+            self.policies.authorize_comment_pr(self.policies.get(record["name"]), actor, author_id)
+
         github.before_write = before_write
         try:
-            yield Service(Planner(github, settings, authorize), self.store, settings)
+            yield Service(
+                Planner(github, settings, authorize, authorize_pr if comment_command else None),
+                self.store,
+                settings,
+            )
         finally:
             github.close()
 
@@ -95,6 +103,11 @@ class Registry:
         self.store.authenticate_hash(actor.token_hash)
         # Reject invented numeric identities: all delegates must be provisioned locally.
         enrolled = {user["github_id"] for user in self.store.users() if user["enabled"]}
-        if not set(update.policy.maintainers + update.policy.users) <= enrolled:
+        if (
+            not set(
+                update.policy.maintainers + update.policy.users + update.policy.comment_rerun_admins
+            )
+            <= enrolled
+        ):
             raise ServiceError(400, "Policy users must have active service identities.")
         return self.policies.update(name, update, actor)
