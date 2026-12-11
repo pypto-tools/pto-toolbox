@@ -11,7 +11,13 @@ from urllib.parse import urlencode, urlsplit
 
 import httpx
 
-from pr_rerun.full_ci import FULL_PATHS, full_target, run_order
+from pr_rerun.full_ci import (
+    FULL_PATHS,
+    NATIVE_FULL_PATH,
+    full_target,
+    native_full_target,
+    run_order,
+)
 from pr_rerun.models import Mode, ServiceError, UpstreamError, positive_id
 
 API = "https://api.github.com"
@@ -67,6 +73,21 @@ query HeadPulls($owner: String!, $repo: String!, $head: String!, $cursor: String
 }
 """
 
+# Status.contexts returns the current value per context, not an older matching
+# history entry. GraphQL uses Bot.login == "github-actions" (REST adds [bot]).
+FULL_BINDING_QUERY = """
+query FullBinding($owner: String!, $repo: String!, $head: String!) {
+  repository(owner: $owner, name: $repo) {
+    object(expression: $head) {
+      ... on Commit {
+        oid
+        status { contexts { context targetUrl creator { __typename login } } }
+      }
+    }
+  }
+}
+"""
+
 
 class GitHub:
     def __init__(
@@ -99,9 +120,11 @@ class GitHub:
             r"|actions/artifacts/[1-9][0-9]*/zip)"
             rf"|{re.escape(self.prefix)}/git/commits/[0-9a-f]{{40}}"
             rf"|{re.escape(self.prefix)}/git/ref/pull/[1-9][0-9]*/merge"
+            rf"|{re.escape(self.prefix)}/git/ref/heads/main"
+            rf"|{re.escape(self.prefix)}/compare/[0-9a-f]{{40}}\.\.\.[0-9a-f]{{40}}\?per_page=1"
             rf"|{re.escape(self.prefix)}/issues/comments/[1-9][0-9]*"
-            rf"|{re.escape(self.prefix)}/actions/workflows/ci(?:-full)?\.yml"
-            r"(?:/runs\?event=workflow_dispatch&branch=main&created="
+            rf"|{re.escape(self.prefix)}/actions/workflows/ci(?:-full(?:-pr)?)?\.yml"
+            r"(?:/runs\?(?:event=workflow_dispatch&branch=main|event=pull_request&head_sha=[0-9a-f]{40})&created="
             r"[0-9TZ.%A-F-]+&per_page=100&page=[1-9][0-9]*)?"
             r"|/users/[A-Za-z0-9][A-Za-z0-9-]{0,38}"
         )
@@ -116,7 +139,7 @@ class GitHub:
                 and not write
                 and path == "/graphql"
                 and payload is not None
-                and payload.get("query") in (CHECK_QUERY, HEAD_PULLS_QUERY)
+                and payload.get("query") in (CHECK_QUERY, HEAD_PULLS_QUERY, FULL_BINDING_QUERY)
             )
         )
         if not authorized:
@@ -205,6 +228,59 @@ class GitHub:
             raise ServiceError(409, "PR merge revision is unavailable; request another preview.")
         return self._json(f"{self.prefix}/git/commits/{sha}")
 
+    def main_sha(self) -> str:
+        ref = self._json(f"{self.prefix}/git/ref/heads/main")
+        value = ref.get("object") or {}
+        sha = value.get("sha")
+        if (
+            ref.get("ref") != "refs/heads/main"
+            or value.get("type") != "commit"
+            or not isinstance(sha, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", sha)
+        ):
+            raise UpstreamError("Unable to verify the current main revision.")
+        return sha
+
+    def compare(self, base: str, head: str) -> dict:
+        if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+            raise ServiceError(409, "Invalid comparison revision.")
+        return self._json(f"{self.prefix}/compare/{base}...{head}?per_page=1")
+
+    def full_binding(self, head: str, run_id: int, attempt: int) -> bool:
+        if not re.fullmatch(r"[0-9a-f]{40}", head):
+            raise ServiceError(409, "Invalid PR revision.")
+        owner, repo = self.repository.split("/")
+        result = self._json(
+            "/graphql",
+            {
+                "query": FULL_BINDING_QUERY,
+                "variables": {"owner": owner, "repo": repo, "head": head},
+            },
+        )
+        if result.get("errors"):
+            raise UpstreamError("Unable to verify the current /ci full request.")
+        try:
+            commit = result["data"]["repository"]["object"]
+            if commit["oid"] != head:
+                raise ValueError
+            contexts = (commit.get("status") or {}).get("contexts", [])
+            if not isinstance(contexts, list):
+                raise ValueError
+            bindings = [value for value in contexts if value["context"] == "ci/full"]
+            if len(bindings) != 1:
+                return False
+            binding = bindings[0]
+            if binding.get("creator") != {"__typename": "Bot", "login": "github-actions"}:
+                return False
+            match = re.fullmatch(
+                rf"https://github\.com/{re.escape(self.repository)}/actions/runs/"
+                rf"{positive_id(run_id)}/attempts/([1-9][0-9]*)",
+                binding.get("targetUrl") or "",
+            )
+            return match is not None and 2 <= int(match[1]) <= positive_id(attempt)
+        except (KeyError, TypeError, ValueError) as error:
+            raise UpstreamError("Invalid /ci full request binding.") from error
+
     def merge_ref(self, number: int) -> str | None:
         number = positive_id(number)
         response = self._request("GET", f"{self.prefix}/git/ref/pull/{number}/merge")
@@ -249,15 +325,12 @@ class GitHub:
                 if remaining < 0:
                     raise UpstreamError("Full CI history exceeded the lookup limit.")
                 window = f"{lower:%Y-%m-%dT%H:%M:%SZ}..{upper:%Y-%m-%dT%H:%M:%SZ}"
-                query = urlencode(
-                    {
-                        "event": "workflow_dispatch",
-                        "branch": "main",
-                        "created": window,
-                        "per_page": 100,
-                        "page": page,
-                    }
+                filters = (
+                    {"event": "pull_request", "head_sha": head}
+                    if path == NATIVE_FULL_PATH
+                    else {"event": "workflow_dispatch", "branch": "main"}
                 )
+                query = urlencode({**filters, "created": window, "per_page": 100, "page": page})
                 response = self._json(
                     f"{self.prefix}/actions/workflows/{path.rsplit('/', 1)[1]}/runs?{query}"
                 )
@@ -285,7 +358,9 @@ class GitHub:
                     if run_id in seen or not lower <= created <= upper:
                         raise UpstreamError("Full CI history changed; request another preview.")
                     seen.add(run_id)
-                    target = full_target(run)
+                    target = (
+                        native_full_target(run) if path == NATIVE_FULL_PATH else full_target(run)
+                    )
                     if target is not None and target[:2] == (number, head):
                         candidates[run_id] = run
                 if len(batch) < 100:
@@ -294,8 +369,15 @@ class GitHub:
                     return
             raise UpstreamError("Incomplete Full CI history; nothing was selected.")
 
-        for path in paths:
-            collect(path, start, end)
+        # A native PR run is cheap to locate by head. Once one is known, older
+        # legacy dispatches cannot win; avoid scanning a month of main's runs.
+        native_since = start
+        for path in sorted(paths, key=lambda path: path != NATIVE_FULL_PATH):
+            collect(path, native_since, end)
+            if path == NATIVE_FULL_PATH and candidates:
+                native_since = max(run_order(run)[0] for run in candidates.values()).replace(
+                    microsecond=0
+                )
         return max(candidates.values(), key=run_order, default=None)
 
     def head_pull_requests(self, head: str) -> list[dict]:
@@ -453,13 +535,15 @@ class GitHub:
         except httpx.HTTPError as error:
             raise UpstreamError("Artifact download failed.") from error
 
-    def codex_identity(self, run_id: int, attempt: int) -> dict | None:
+    def codex_identity(self, run_id: int, attempt: int, *, prefix: str = "codex") -> dict | None:
+        if prefix not in {"codex", "gemini-review"}:
+            raise ServiceError(400, "Unsupported review artifact family.")
         candidates = []
         for artifact in self._pages(
             f"{self.prefix}/actions/runs/{positive_id(run_id)}/artifacts", "artifacts"
         ):
             match = re.fullmatch(
-                rf"codex-(target|context)-{run_id}-([1-9][0-9]*)", artifact["name"]
+                rf"{prefix}-(target|context)-{run_id}-([1-9][0-9]*)", artifact["name"]
             )
             if match and not artifact["expired"] and int(match[2]) <= attempt:
                 candidates.append((int(match[2]), match[1] == "target", artifact))

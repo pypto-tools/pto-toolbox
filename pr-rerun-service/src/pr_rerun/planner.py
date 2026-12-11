@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from fnmatch import fnmatchcase
 
-from pr_rerun.full_ci import full_target
+from pr_rerun.full_ci import NATIVE_FULL_PATH, full_target, native_full_target, run_order
 from pr_rerun.github import GitHub
 from pr_rerun.models import (
     Plan,
@@ -104,6 +104,7 @@ class Planner:
             base_ref=pr["base"]["ref"],
             base_sha=base_sha,
             merge_sha=merge_sha,
+            mergeable=pr.get("mergeable") if NATIVE_FULL_PATH in self.full_paths else None,
             draft=pr["draft"],
             url=f"https://github.com/{self.settings.repository}/pull/{number}",
         )
@@ -122,12 +123,21 @@ class Planner:
             or run["path"].split("@", 1)[0] != rule.path
         ):
             return False
-        if rule.identity == "codex_manifest":
+        if rule.identity in {"codex_manifest", "neon_manifest"}:
             # This trusted base-workflow artifact is needed because fork
             # pull_request_target runs can omit their PR association entirely.
-            if run["event"] != "pull_request_target":
+            neon = rule.identity == "neon_manifest"
+            if run["event"] != "pull_request_target" and not (
+                neon
+                and rule.path == ".github/workflows/neon-review.yml"
+                and run["event"] == "issue_comment"
+                and run.get("head_branch") == "main"
+                and (run.get("head_repository") or {}).get("id") == pr.repository_id
+            ):
                 return False
-            manifest = self.github.codex_identity(run["id"], run["run_attempt"])
+            manifest = self.github.codex_identity(
+                run["id"], run["run_attempt"], prefix="gemini-review" if neon else "codex"
+            )
             return manifest is not None and all(
                 manifest.get(key) == value
                 for key, value in {
@@ -162,7 +172,10 @@ class Planner:
                 return merge.get("sha") == pr.merge_sha and [
                     parent.get("sha") for parent in merge.get("parents", [])
                 ] == [pr.base_sha, pr.head_sha]
-            if rule.path != ".github/workflows/ci.yml":
+            if rule.path == NATIVE_FULL_PATH:
+                if not self.native_full_matches(run, pr):
+                    return False
+            elif rule.path != ".github/workflows/ci.yml":
                 return False
         if run["event"] != "pull_request":
             return False
@@ -216,6 +229,70 @@ class Planner:
             raise UpstreamError("Invalid PR/run identity timestamp.") from error
         return pr_created <= run_created
 
+    def native_full_matches(self, run: dict, pr: PullRequest) -> bool:
+        """Verify an already admitted native Full CI snapshot, never start one."""
+        target = native_full_target(run)
+        if (
+            target is None
+            or target[:2] != (pr.number, pr.head_sha)
+            or pr.base_ref != "main"
+            or pr.mergeable is not True
+            or run.get("event") != "pull_request"
+            or run.get("head_sha") != pr.head_sha
+            or run.get("head_branch") != pr.head_ref
+            or (run.get("head_repository") or {}).get("id") != pr.head_repository_id
+            or positive_id(run["run_attempt"]) < 2
+        ):
+            return False
+        workflow = self.github.full_workflow(NATIVE_FULL_PATH)
+        if (
+            workflow.get("id") != run.get("workflow_id")
+            or workflow.get("path") != NATIVE_FULL_PATH
+            or workflow.get("state") != "active"
+        ):
+            return False
+        # GitHub independently records which reusable workflow revision ran.
+        merge_sha = target[2]
+        references = run.get("referenced_workflows")
+        if not isinstance(references, list) or not any(
+            isinstance(value, dict)
+            and value.get("path", "").split("@", 1)[0]
+            == f"{self.settings.repository}/.github/workflows/ci-full.yml"
+            and value.get("sha") == merge_sha
+            and value.get("ref") == f"refs/pull/{pr.number}/merge"
+            for value in references
+        ):
+            return False
+        merge = self.github.merge_commit(merge_sha)
+        parents = merge.get("parents")
+        if (
+            merge.get("sha") != merge_sha
+            or not isinstance(parents, list)
+            or len(parents) != 2
+            or not all(isinstance(parent, dict) for parent in parents)
+            or parents[1].get("sha") != pr.head_sha
+            or not isinstance(parents[0].get("sha"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", parents[0]["sha"])
+        ):
+            return False
+        # Native reruns retain the original merge, even when the live merge ref
+        # advances. Match the controller's ten-commit freshness policy instead
+        # of requiring the current merge ref to equal that immutable snapshot.
+        base, main = parents[0]["sha"], self.github.main_sha()
+        behind = self.github.compare(main, pr.head_sha).get("behind_by")
+        if type(behind) is not int or not 0 <= behind <= 10:
+            return False
+        if base != main:
+            comparison = self.github.compare(base, main)
+            ahead = comparison.get("ahead_by")
+            if (
+                (comparison.get("merge_base_commit") or {}).get("sha") != base
+                or type(ahead) is not int
+                or not 0 <= ahead <= 10
+            ):
+                return False
+        return self.github.full_binding(pr.head_sha, run["id"], run["run_attempt"])
+
     def build(self, principal: Principal, number: int) -> Plan:
         started = time.monotonic()
         pr = self.pull(principal, number)
@@ -245,10 +322,18 @@ class Planner:
             rule = self.rules.get(path)
             if rule is None:
                 return run, f"Run {run_id}: workflow is not allowed."
-            if rule.identity == "pypto_ci" and run["event"] == "workflow_dispatch":
+            if rule.identity == "pypto_ci" and (
+                run["event"] == "workflow_dispatch" or path == NATIVE_FULL_PATH
+            ):
                 if full is None or run_id != full["id"]:
                     return run, f"Run {run_id}: superseded Full CI request."
             if not self.matches(run, pr, rule, branch_lookup=branch_history):
+                if rule.identity == "pypto_ci" and path == NATIVE_FULL_PATH:
+                    return (
+                        run,
+                        f"Run {run_id}: native Full CI has no verified current /ci full request "
+                        "or eligible snapshot; use /ci full on the current PR.",
+                    )
                 if rule.identity == "pypto_ci" and run["event"] == "workflow_dispatch":
                     return (
                         run,
@@ -272,14 +357,22 @@ class Planner:
                 path = run["path"].split("@", 1)[0]
                 # Choose the newest run BEFORE filtering by failure. An older failed
                 # run must not be resurrected after a new success or active run.
-                key = (path, run["event"])
-                if key not in latest or run["run_number"] > latest[key]["run_number"]:
+                # Neon comments and PR events share one review identity. A newer
+                # successful review must suppress an older failed trigger.
+                neon = self.rules[path].identity == "neon_manifest"
+                key = ("neon", "review") if neon else (path, run["event"])
+                if key not in latest or (
+                    run_order(run) > run_order(latest[key])
+                    if neon
+                    else run["run_number"] > latest[key]["run_number"]
+                ):
                     latest[key] = run
         finally:
             executor.shutdown(wait=True, cancel_futures=True)
         cutoff = datetime.now(timezone.utc) - timedelta(days=30)
         selected = []
-        for (path, _event), run in sorted(latest.items()):
+        for _key, run in sorted(latest.items()):
+            path = run["path"].split("@", 1)[0]
             run_id, attempt = positive_id(run["id"]), positive_id(run["run_attempt"])
             created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
             if created.tzinfo is None:
@@ -290,8 +383,8 @@ class Planner:
             if run["status"] != "completed" or run["conclusion"] not in RERUN_CONCLUSIONS:
                 skipped.append(f"Run {run_id}: {run['status']} / {run['conclusion'] or 'pending'}.")
                 continue
-            if self.rules[path].identity == "codex_manifest" and pr.draft:
-                skipped.append(f"Run {run_id}: Codex review does not run for draft PRs.")
+            if self.rules[path].identity in {"codex_manifest", "neon_manifest"} and pr.draft:
+                skipped.append(f"Run {run_id}: AI review does not run for draft PRs.")
                 continue
             jobs = self.github.jobs(run_id, attempt)
             failed = tuple(sorted(job["name"] for job in jobs if job["conclusion"] in FAILURES))
@@ -342,7 +435,7 @@ class Planner:
         if (
             rule is not None
             and rule.identity == "pypto_ci"
-            and current["event"] == "workflow_dispatch"
+            and (current["event"] == "workflow_dispatch" or run.workflow == NATIVE_FULL_PATH)
         ):
             latest = self.github.latest_full_run(self.full_paths, plan.pr.number, plan.pr.head_sha)
             if latest is None or latest["id"] != run.run_id:
@@ -369,3 +462,5 @@ class Planner:
             raise ServiceError(409, "Failed or cancelled jobs changed after confirmation.")
         if rule.identity == "pypto_ci" and self.pull(principal, plan.pr.number) != plan.pr:
             raise ServiceError(409, "PR changed during final Full CI validation.")
+        if run.workflow == NATIVE_FULL_PATH and not self.native_full_matches(current, plan.pr):
+            raise ServiceError(409, "Full CI admission or snapshot changed before submission.")

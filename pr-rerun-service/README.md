@@ -6,7 +6,7 @@ An administrator runs one server; users log in through GitHub once, then use
 
 English | [中文](README.zh-CN.md)
 
-Current version: **0.9.3**. Use GitHub App mode for per-repository authorization
+Current version: **0.10.0**. Use GitHub App mode for per-repository authorization
 and policies without manually distributing tokens. Legacy single-repository
 `gh`/token deployments remain supported.
 
@@ -18,6 +18,10 @@ and policies without manually distributing tokens. Legacy single-repository
 | Upgrade the server, check status and troubleshoot | [Operations](docs/operations.md) |
 | Legacy deployment, attribution and request-result semantics | [Legacy mode and protocol guide](docs/README.md) |
 
+Server 0.10.0 supports native `ci-full-pr.yml` Full CI and Neon Review.
+See [current PyPTO rules](docs/multi-repository.md#native-pypto-full-ci-and-neon-review-server-0100);
+upgrade the API and collectors before updating repository rules. Existing clients remain compatible.
+
 Server 0.9.0 adds opt-in [PR comment commands](docs/comment-commands.md): the PR author can post `/ci rerun` to request the same verified reruns. No CLI login or bot replies are required.
 
 Server 0.8.1 supports PyPTO comment-triggered **CI Full**, with an explicit
@@ -26,8 +30,8 @@ Upgrade the API and collectors before enabling it.
 
 ## Behavior
 
-- Ordinary CI failures rerun failed jobs. The configured Codex Review workflow
-  reruns all jobs in that workflow, after verifying its PR identity artifact.
+- Ordinary CI failures rerun failed jobs. Configured Codex and Neon review workflows
+  rerun all jobs in that workflow, after verifying its PR identity artifact.
   Completed runs qualify when they contain failed, timed-out or cancelled jobs.
   The preview lists failed and cancelled jobs separately.
 - GitHub device login verifies an immutable user ID and issues a persistent service

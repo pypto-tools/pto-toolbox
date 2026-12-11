@@ -5,7 +5,7 @@
 
 [English](README.md) | 中文
 
-当前版本 **0.9.3**。推荐 GitHub App 模式：每仓库单独授权、独立规则，
+当前版本 **0.10.0**。推荐 GitHub App 模式：每仓库单独授权、独立规则，
 无需人工分发令牌。旧的 `gh`/Token 单仓库模式继续兼容。
 
 | 需要做什么 | 文档 |
@@ -16,6 +16,10 @@
 | 升级服务、检查状态、排查故障 | [运维与排障](docs/operations.zh-CN.md) |
 | 旧单仓库部署、归属校验和请求结果语义 | [旧模式及协议说明](docs/README.zh-CN.md) |
 
+服务端 0.10.0 支持原生 `ci-full-pr.yml` Full CI 和 Neon Review。
+参见[当前 PyPTO 规则](docs/multi-repository.zh-CN.md#原生-pypto-full-ci-与-neon-review服务端-0100)，
+先升级 API 和采集器，再更新仓库规则。现有客户端继续兼容。
+
 服务端 0.9.0 增加可按仓库开启的 [PR 评论命令](docs/comment-commands.zh-CN.md)：PR 作者发表评论 `/ci rerun`，即可请求已通过身份校验的重跑。无需先登录客户端，机器人不会回复评论。
 
 服务端 0.8.1 支持 PyPTO 评论触发的 **CI Full**，需要显式配置
@@ -24,7 +28,7 @@
 
 ## 功能
 
-- 普通 CI 失败只重跑失败任务；配置的 Codex Review 工作流在核实 PR 身份 artifact 后，
+- 普通 CI 失败只重跑失败任务；配置的 Codex / Neon Review 工作流在核实 PR 身份 artifact 后，
   重跑该工作流的全部任务。已结束运行中有失败、超时或取消任务时均可重跑，
   预览分别列出失败和取消任务。
 - GitHub 设备登录验证稳定用户 ID，自动签发持久化服务会话；不需要仓库写权限或登录 `gh`。

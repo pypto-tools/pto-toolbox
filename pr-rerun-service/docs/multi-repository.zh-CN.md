@@ -27,8 +27,8 @@
 文件不能修改服务规则。接入和更新时会查询 GitHub，确认工作流存在且处于 active 状态。
 
 普通工作流使用 `pull_request` 归属验证和 `failed` 模式。`all` 模式只允许与
-`codex_manifest` 一起使用，仓库需要已经部署可信的 `pull_request_target` 工作流，
-按运维说明生成身份 artifact。仅凭任务名称不能证明归属；没有受支持归属验证方式的
+`codex_manifest` 或 `neon_manifest` 一起使用，仓库需要已经部署兼容的可信 review 工作流，
+按下文及运维说明生成身份 artifact。仅凭任务名称不能证明归属；没有受支持归属验证方式的
 工作流暂不支持，不能仅配置成 CI/Codex 名称就放行。
 
 预览绑定仓库、PR、提交、运行尝试、重跑方式和规则版本。确认时根据已保存的 ticket
@@ -48,7 +48,52 @@
 提交或结果未知的请求，不等于限制 GitHub 中所有运行中的 CI。未知结果需先用
 `status` 核查，再决定下一步；原有运行尝试防重复机制继续生效。
 
+### 原生 PyPTO Full CI 与 Neon Review（服务端 0.10.0）
+
+当前 PyPTO 的 `ci-full-pr.yml` 由 `pull_request` 创建。第 1 次 attempt 只记录可用版本，
+后续 attempt 由 `/ci full` 准入。先升级 API、管理员命令及两个采集器，再更新已有规则：
+
+```json
+[
+  {"path": ".github/workflows/ci.yml", "mode": "failed", "identity": "pypto_ci"},
+  {"path": ".github/workflows/ci-full.yml", "mode": "failed", "identity": "pypto_ci"},
+  {"path": ".github/workflows/ci-full-pr.yml", "mode": "failed", "identity": "pypto_ci"},
+  {"path": ".github/workflows/neon-review.yml", "mode": "all", "identity": "neon_manifest"},
+  {"path": ".github/workflows/neon-review-retarget.yml", "mode": "all", "identity": "neon_manifest"}
+]
+```
+
+保留其他规则字段，并使用当前 `expected_revision`。此操作不会开启评论重跑，评论入口仍需
+每仓库单独启用。仍在使用 Codex Review 的其他仓库应保留原 Codex 规则。
+
+新标题为 `CI full PR #NUMBER @HEAD merge:MERGE`。服务检查当前 PR 作者、head、源仓库、已确认可合并、
+有效的 workflow ID、GitHub 记录的可复用工作流引用，以及恰好两个 merge 父提交且第二个为
+当前 head。同时要求 attempt 至少为 2，且最新 `ci/full` 状态由 GitHub Actions 写入，
+将同一个 run 绑定到已准入的 attempt。通过固定的只读 GraphQL 查询读取该记录，现有 App
+权限已足够；服务不写状态、不 dispatch 工作流。
+
+原生重跑保留原 merge 快照，因此当前 merge ref 前进不会自动使其失效。已测试 base 必须仍
+在 main 的历史中，且该 base 和 PR head 都不能落后 main 超过 10 个提交，与当前控制器一致。
+新旧 Full CI 入口共同选择最新请求，不会因为最新请求成功或运行中而恢复旧失败任务。
+提交前再次检查准入、快照和最新请求。第 1 次 attempt 失败或取消、缺少绑定、快照过期或
+等待 GitHub approval 时，不能通过重跑服务启动 Full CI，应先解决前置条件再走 `/ci full`。
+
+Neon Review 使用 `gemini-review-target-RUN-ATTEMPT` 中的 `review-target.json`，也兼容
+同系列 context 归档。显式 `neon_manifest` 规则支持可信的 `pull_request_target`、
+`neon-review.yml` 的 main 分支 `issue_comment` 运行，以及 retarget 入口。身份文件必须匹配
+仓库、PR 号、当前 head 和目标分支；草稿 PR 排除。验证通过后使用 rerun all，跨入口及触发
+类型选择最新的已验证 Neon review，避免新成功后又重跑旧失败。
+
+此允许列表不包含定时 CI、镜像维护、状态与进度发布器，以及独立的 `/ci a5-distributed`
+命令工作流。这些不是普通 PR 运行，需要各自明确的归属校验协议。
+统计中新 Full CI 路径为 `.github/workflows/ci-full-pr.yml`，事件为 `pull_request`，
+job 名称例如 `full / unit-tests`。
+客户端和现有登录继续兼容。回退到 0.9.3 前必须先恢复兼容规则：旧版本无法读取
+`neon_manifest` 或 `ci-full-pr.yml` 上的 `pypto_ci`。
+
 ### PyPTO 评论触发的 Full CI（服务端 0.8.1）
+
+以下为历史 main-dispatch 协议，继续兼容已有运行；当前 PyPTO 请使用上面的新规则。
 
 服务端 0.9.2 进一步兼容运行标题末尾新增的 ` request:RUN_ID-ATTEMPT`，
 两部分必须为正十进制整数。后缀标识发起测试的 CI 命令，不替代 PR、workflow 或 merge 父提交校验。

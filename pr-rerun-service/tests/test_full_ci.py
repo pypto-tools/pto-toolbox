@@ -80,10 +80,16 @@ class FullRemote(Remote):
                 if path == f"{prefix}/runs":
                     assert request.url.params["event"] == "workflow_dispatch"
                     assert request.url.params["branch"] == "main"
+                    lower, upper = [
+                        datetime.fromisoformat(value.replace("Z", "+00:00"))
+                        for value in request.url.params["created"].split("..")
+                    ]
                     runs = [
                         r
                         for r in self.runs.values()
-                        if r["event"] == "workflow_dispatch" and r["path"] == workflow_path
+                        if r["event"] == "workflow_dispatch"
+                        and r["path"] == workflow_path
+                        and lower <= datetime.fromisoformat(r["created_at"]) <= upper
                     ]
                     return httpx.Response(
                         200, json={"total_count": len(runs), "workflow_runs": copy.deepcopy(runs)}

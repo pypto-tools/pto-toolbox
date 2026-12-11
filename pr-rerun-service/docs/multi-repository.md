@@ -39,9 +39,9 @@ Pending workflow approvals are not approved by this service.
 Policies are strict JSON data, not scripts, shell commands, API URLs or credentials.
 PR branch files cannot change policy. Active workflow paths are checked against
 GitHub at enrollment and policy updates. Ordinary workflows use the
-`pull_request` identity strategy and `failed` mode. The only `all` exception is
-`codex_manifest`, which requires a compatible trusted `pull_request_target`
-workflow that produces the identity artifact described in the operator guide.
+`pull_request` identity strategy and `failed` mode. The `all` exceptions are
+`codex_manifest` and `neon_manifest`, which require compatible trusted review
+workflows that produce the routing artifacts described below and in the operator guide.
 A matching job name alone is not an identity proof. Workflows without a supported
 attribution strategy remain unsupported even if their names resemble CI or Codex.
 
@@ -69,7 +69,65 @@ limit bounds submissions that are validating/submitting or have uncertain outcom
 it does not count all running CI jobs. Reconcile uncertain outcomes with `status`
 before retrying. The existing one-attempt claim still prevents duplicate reruns.
 
+### Native PyPTO Full CI and Neon Review (server 0.10.0)
+
+Current PyPTO creates `ci-full-pr.yml` runs on `pull_request`. Attempt 1 only
+records the available revision; `/ci full` admits a later attempt. Upgrade the
+API, admin and both collectors before applying these rules to the existing policy:
+
+```json
+[
+  {"path": ".github/workflows/ci.yml", "mode": "failed", "identity": "pypto_ci"},
+  {"path": ".github/workflows/ci-full.yml", "mode": "failed", "identity": "pypto_ci"},
+  {"path": ".github/workflows/ci-full-pr.yml", "mode": "failed", "identity": "pypto_ci"},
+  {"path": ".github/workflows/neon-review.yml", "mode": "all", "identity": "neon_manifest"},
+  {"path": ".github/workflows/neon-review-retarget.yml", "mode": "all", "identity": "neon_manifest"}
+]
+```
+
+Keep all other policy fields and use its current `expected_revision`. This does
+not enable PR comment commands; that remains a separate repository opt-in.
+Do not remove legacy Codex rules in repositories that still use Codex Review.
+
+Native Full CI titles use `CI full PR #NUMBER @HEAD merge:MERGE`. The service
+requires the PR's current author/head/source, confirmed mergeability, an active matching workflow ID,
+GitHub's reusable-workflow reference at the titled merge, and exactly two merge
+parents with the current head second. It also requires attempt 2 or later and
+the current `ci/full` status written by GitHub Actions to bind that same run to
+an admitted attempt. It reads this binding with a fixed GraphQL query supported
+by existing App permissions; it never writes statuses or dispatches workflows.
+
+A native rerun retains its original merge snapshot. The current merge ref may
+advance without invalidating it: the tested base must remain in main's history,
+and neither the tested base nor the PR head may be more than ten main commits
+behind, matching the current controller contract. The newest native or legacy
+Full CI request wins, regardless of failure/success state. All admission,
+snapshot and latest-request checks repeat before submission. A failed or
+cancelled attempt 1, missing binding, stale snapshot or pending GitHub approval
+cannot be used to start Full CI through this service; use the repository's
+`/ci full` flow after resolving its prerequisites.
+
+Neon Review uses `gemini-review-target-RUN-ATTEMPT` / `review-target.json`, with
+the matching context archive as a fallback. Its explicit `neon_manifest` rule
+supports trusted `pull_request_target` runs and main-branch `issue_comment`
+runs of `neon-review.yml`, plus the retarget entry point. The manifest must match
+repository, PR number, current head and base branch. Drafts are excluded. Only
+verified reviews use rerun all; the newest verified Neon review across entry
+points and trigger types supersedes older failures.
+
+The allowlist does not include scheduled CI, image maintenance, status/progress
+publishers or the independent `/ci a5-distributed` command workflow. These are
+not ordinary PR runs and need their own explicit attribution protocol.
+Statistics collect native jobs under `.github/workflows/ci-full-pr.yml` with
+event `pull_request` and job names such as `full / unit-tests`.
+Clients and saved sessions remain compatible. Before rolling back to 0.9.3,
+restore compatible rules first: that version cannot read `neon_manifest` or
+`pypto_ci` on `ci-full-pr.yml`.
+
 ### PyPTO comment-triggered Full CI (server 0.8.1)
+
+The following describes the historical main-dispatch protocol, retained for
+existing runs. Use the section above for current PyPTO installations.
 
 For repositories running PyPTO's trusted `ci_control.py` contract, explicitly enable
 `pypto_ci` on both workflow paths. Use this `workflows` array in the existing policy,

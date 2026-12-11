@@ -37,18 +37,26 @@ class StrictModel(BaseModel):
 class WorkflowRule(StrictModel):
     path: str = Field(pattern=r"^\.github/workflows/[A-Za-z0-9_-]+\.ya?ml$")
     mode: Mode = "failed"
-    identity: Literal["pull_request", "codex_manifest", "pypto_ci"] = "pull_request"
+    identity: Literal["pull_request", "codex_manifest", "neon_manifest", "pypto_ci"] = (
+        "pull_request"
+    )
 
     @model_validator(mode="after")
     def check_mode(self):
-        # An all-jobs rerun is an explicit exception for the Codex workflow.
-        if (self.mode == "all") != (self.identity == "codex_manifest"):
-            raise ValueError("codex_manifest requires all; ordinary PR workflows require failed")
+        # Full review reruns require a trusted routing manifest.
+        if (self.mode == "all") != (self.identity in {"codex_manifest", "neon_manifest"}):
+            raise ValueError("Review manifests require all; ordinary PR workflows require failed")
+        if self.identity == "neon_manifest" and self.path not in {
+            ".github/workflows/neon-review.yml",
+            ".github/workflows/neon-review-retarget.yml",
+        }:
+            raise ValueError("neon_manifest requires a Neon review entry point")
         if self.identity == "pypto_ci" and self.path not in {
             ".github/workflows/ci.yml",
             ".github/workflows/ci-full.yml",
+            ".github/workflows/ci-full-pr.yml",
         }:
-            raise ValueError("pypto_ci requires ci.yml or ci-full.yml")
+            raise ValueError("pypto_ci requires a supported PyPTO CI entry point")
         return self
 
 
@@ -156,6 +164,7 @@ class PullRequest(StrictModel):
     base_ref: str
     base_sha: str | None = None
     merge_sha: str | None = None
+    mergeable: bool | None = None
     draft: bool
     url: str
 
